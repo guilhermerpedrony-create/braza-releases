@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Braza</title>
+<link rel="stylesheet" href="styles.css">
+<!-- Fontes agora embutidas em src/assets/fonts (@font-face no styles.css). -->
+</head>
+<body>
+<div class="shell">
+  <nav class="sidebar" aria-label="Navegação">
+    <div class="side-logo" title="Braza">~</div>
+    <button class="side-btn active" id="navHome" title="Início">⌂</button>
+    <button class="side-btn" id="navSearch" title="Buscar">⌕</button>
+    <button class="side-btn" title="Salvos">▤</button>
+    <button class="side-btn" title="Configurações">⚙</button>
+    <div class="side-sep"></div>
+    <button class="side-btn fav" title="Favoritos">♥</button>
+    <button class="side-btn hist" title="Histórico">◷</button>
+    <button class="side-btn files" title="Arquivos">♪</button>
+    <div class="side-spacer"></div>
+    <div class="side-avatar" title="Guilherme">G</div>
+  </nav>
+
+  <main class="main" id="homeView">
+    <header class="hero">
+      <h1>Braza</h1>
+      <div class="hero-row">
+        <button class="btn-play" id="heroPlay">▶&nbsp; Play</button>
+        <button class="btn-adjust" title="Ajustar">⚙</button>
+        <span class="badge-new">New! Click to configure</span>
+      </div>
+    </header>
+
+    <section class="section">
+      <h2>Principais <em>álbuns</em></h2>
+      <p class="sub" id="albumsHint">Em alta agora</p>
+      <div class="albums" id="albumsGrid"></div>
+    </section>
+
+    <section class="section">
+      <h2>Ouvindo <em>agora</em></h2>
+      <div class="now-list" id="nowList"></div>
+    </section>
+
+    <section class="section">
+      <h2>Voltar a <em>ouvir</em></h2>
+      <div class="back-row" id="backRow"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Player fixo -->
+<footer class="player">
+  <div class="left">
+    <img id="playerCover" src="assets/flowerboy.jpg" alt="Capa" onerror="this.src='assets/alb-currents.jpg'">
+    <div style="min-width:0">
+      <div class="pt" id="playerTitle">See You Again (feat. Kali Uchis)</div>
+      <div class="pa"><span class="e-badge">E</span> <span id="playerArtist">Tyler, The Creator</span></div>
+    </div>
+    <button id="favBtn" title="Favoritar" style="margin-left:8px">♡</button>
+  </div>
+  <div class="center">
+    <div class="controls">
+      <button id="shuffleBtn" title="Aleatório">⤨</button>
+      <button id="prevBtn" title="Anterior">⏮</button>
+      <button class="play" id="playBtn" title="Tocar/Pausar">▶</button>
+      <button id="nextBtn" title="Próxima">⏭</button>
+      <button id="repeatBtn" title="Repetir">↻</button>
+    </div>
+    <div class="progress">
+      <span id="curTime">0:23</span>
+      <input type="range" id="seek" min="0" max="180" value="23" step="1">
+      <span id="durTime">3:00</span>
+    </div>
+  </div>
+  <div class="right">
+    <button id="openLyricsBtn" title="Letra" class="hide-m">≣</button>
+    <span title="Volume">🔊</span>
+    <input type="range" id="vol" min="0" max="100" value="80">
+  </div>
+</footer>
+
+<!-- Tela de letras -->
+<div class="lyrics" id="lyricsView" aria-label="Letra">
+  <div class="blob b1"></div><div class="blob b2"></div>
+  <div class="blob b3"></div><div class="blob b4"></div>
+  <button class="back" id="closeLyrics" title="Voltar">←</button>
+  <div class="lyrics-inner">
+    <div>
+      <img class="lyrics-cover" id="lyricsCover" src="assets/flowerboy.jpg" alt="Capa">
+      <div class="lyrics-title" id="lyricsTitle">See You Again (feat. Kali Uchis)</div>
+      <div class="lyrics-artist"><span class="e-badge">E</span> <span id="lyricsArtist">Tyler, The Creator</span></div>
+      <div class="lprog"><span id="lCur">0:23</span><input type="range" id="lSeek" min="0" max="180" value="23"><span id="lDur">3:00</span></div>
+      <div class="lcontrols">
+        <button id="lShuffle">⤨</button>
+        <button id="lPrev">⏮</button>
+        <button class="play" id="lPlay">▶</button>
+        <button id="lNext">⏭</button>
+        <button id="lRepeat">↻</button>
+      </div>
+    </div>
+    <div class="lyrics-lines" id="lyricsLines"></div>
+  </div>
+</div>
+
+<!-- Busca -->
+<div class="search" id="searchView" aria-label="Buscar">
+  <div class="search-inner">
+    <div class="search-top">
+      <button class="search-close" id="closeSearch" title="Fechar">✕</button>
+      <div class="search-field">
+        <span>⌕</span>
+        <input id="searchInput" type="text" placeholder="Buscar música ou artista" autocomplete="off">
+        <button class="clear" id="clearSearch" title="Limpar">✕</button>
+      </div>
+      <button class="btn-search" id="doSearch">Buscar</button>
+    </div>
+    <div class="sug" id="sugBox"></div>
+  </div>
+</div>
+
+<!-- Atualização -->
+<div class="update-modal" id="updateModal">
+  <div class="update-card">
+    <h3>Nova atualização</h3>
+    <p id="updateText">Tem uma versão nova do Braza disponível.</p>
+    <div class="row">
+      <button class="ghost" id="updateLater">Depois</button>
+      <button class="primary" id="updateNow">Atualizar agora</button>
+    </div>
+  </div>
+</div>
+
+<audio id="audio" preload="metadata"></audio>
+<script src="app.js"></script>
+</body>
+</html>
