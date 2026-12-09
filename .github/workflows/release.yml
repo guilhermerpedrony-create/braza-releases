@@ -1,0 +1,36 @@
+# Braza — build do .exe no Windows e publicação no GitHub Releases.
+# Igual ao fluxo do PAPIS67: criar uma tag vX.Y.Z e empurrar.
+# O workflow faz o build em windows-latest e anexa o .exe à release.
+# Nada é publicado sem criar a tag — não há deploy automático em push comum.
+name: Release Braza (Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar Rust estável
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Instalar dependências do Tauri (WebView2 já vem no runner)
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo install tauri-cli --version "^2" --locked
+      - name: Build do .exe
+        run: cargo tauri build
+      - name: Publicar na release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/nsis/Braza_*_x64-setup.exe
+            src-tauri/target/release/braza.exe
+          generate_release_notes: true
