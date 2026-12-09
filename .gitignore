@@ -1,0 +1,17 @@
+# Rust / Tauri
+/target/
+src-tauri/target/
+**/*.rs.bk
+# Cargo.lock fica versionado de propósito: o build do Windows precisa
+# das mesmas versões de dependências que foram testadas aqui.
+
+# Node (só o Tauri CLI, o frontend não tem build)
+node_modules/
+
+# Windows build
+*.exe
+*.msi
+*.nsi
+
+# Estado local do app (não versionar)
+braza-state.json
