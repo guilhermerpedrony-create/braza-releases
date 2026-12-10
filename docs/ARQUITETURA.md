@@ -65,6 +65,32 @@ próximo passo, não como algo já feito.
 - O repositório `braza-releases` ainda não foi criado. Criar só
   com confirmação do Guilherme.
 
+## v0.1.1 — o que quebrou na v0.1.0 e foi corrigido
+
+O .exe v0.1.0 abria na tela inicial e ficava só nela: nenhum botão
+funcionava e as listas apareciam vazias.
+
+- **Detecção Tauri:** em Tauri v2, `window.__TAURI__` só existe com
+  `app.withGlobalTauri: true` — o `tauri.conf.json` da v0.1.0 não
+  tinha isso, então `isTauri` era sempre `false` no .exe, o `invoke`
+  nunca acontecia e o app caía no modo de demonstração do navegador.
+  Corrigido com `withGlobalTauri: true` e fallback para
+  `window.__TAURI_INTERNALS__.invoke` no `app.js`.
+- **Faixas sem videoId:** todas as faixas do catálogo local têm
+  `videoId: ""`. O play chamava `resolve_audio("")` e falhava, e o
+  player ficava parado em 0:23. Agora o play busca o `videoId` real
+  por título/artista (`search_music`) antes de resolver o áudio,
+  só aceitando o resultado cujo título bate — nunca outra música.
+- **Render travado:** o boot esperava `loadState()` (await) antes
+  de renderizar. Agora o render inicial é síncrono, antes de
+  qualquer await, e cada seção tem try/catch próprio; elemento
+  ausente não trava o script (`window.onerror` só registra).
+- **Barra branca:** `decorations: false` no `tauri.conf.json`;
+  barra de título própria na página preta, com X no canto superior
+  direito (`close_app` no Rust, via `app.exit`) e área de arrastar
+  (`data-tauri-drag-region`), sem que o X seja arrastável.
+- **Selo "New! Click to configure"** removido (não fazia nada).
+
 ## Visual
 
 Tokens exatos da prévia aprovada (inspeção do artefato my-wave):
