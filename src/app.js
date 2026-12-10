@@ -94,10 +94,16 @@ const LYRICS_SEE_YOU_AGAIN = [
 
 /* ---- Estado (Tauri -> disco; navegador -> localStorage) ---- */
 const LS_KEY = "braza-state-v1";
-let state = { history: [], playCounts: {}, artistPlays: {}, tagPlays: {}, albumPlays: {}, favorites: new Set(), nowQueue: [], currentVideoId: null, currentPosition: 0 };
+let state = { history: [], playCounts: {}, artistPlays: {}, tagPlays: {}, albumPlays: {}, favorites: new Set(), nowQueue: [], currentVideoId: null, currentPosition: 0, volume: 0.8 };
 let current = TRACKS[9];
 let lyricsLines = LYRICS_SEE_YOU_AGAIN.map(([time, text]) => ({ time, text }));
+let lyricsPlain = null;
+let lyricsTrackKey = current.title;
+let lyricsLoadedFor = current.title;
+let lyricRequest = 0;
 let shuffleOn = false;
+let lastVolume = 0.8;
+let currentSection = null;
 
 function loadLocal() {
   try {
@@ -242,7 +248,15 @@ function applyPalette(palette) {
 }
 function setTrackUI(t) {
   try {
+    const previousKey = trackKey(current);
+    const nextKey = trackKey(t);
     current = t;
+    if (nextKey && nextKey !== previousKey) {
+      lyricsTrackKey = nextKey;
+      lyricsLoadedFor = "";
+      lyricsLines = [];
+      lyricsPlain = null;
+    }
     setText("playerTitle", t.title);
     setText("playerArtist", t.artist);
     setText("lyricsTitle", t.title);
@@ -254,18 +268,65 @@ function setTrackUI(t) {
     setMax("seek", t.dur || 180); setMax("lSeek", t.dur || 180);
     applyPalette(t.palette || PALETTES.flowerboy);
     renderLyrics();
+    renderFavoriteState();
   } catch (e) { console.error("[Braza] setTrackUI", e); }
 }
+function trackKey(t) { return String(t && (t.videoId || t.video_id || t.title) || ""); }
 function renderLyrics() {
   try {
     const box = el("lyricsLines"); if (!box) return;
-    box.innerHTML = lyricsLines.map(l => `<p data-t="${l.time}">${l.text}</p>`).join("")
-      || `<p>Sem letra sincronizada para esta faixa.</p>`;
+    box.replaceChildren();
+    if (lyricsLines.length) {
+      lyricsLines.forEach(line => {
+        const p = document.createElement("p");
+        p.dataset.t = String(Number(line.time) || 0);
+        p.textContent = String(line.text || "");
+        box.appendChild(p);
+      });
+    } else if (lyricsPlain) {
+      lyricsPlain.split(/\r?\n/).filter(Boolean).forEach(text => {
+        const p = document.createElement("p");
+        p.textContent = text;
+        box.appendChild(p);
+      });
+    } else {
+      const p = document.createElement("p");
+      p.textContent = "Sem letra sincronizada para esta faixa.";
+      box.appendChild(p);
+    }
   } catch (e) { console.error("[Braza] renderLyrics", e); }
 }
+async function loadLyrics(track) {
+  const key = trackKey(track);
+  if (!key || lyricsLoadedFor === key) return;
+  const request = ++lyricRequest;
+  if (!isTauriNow()) { lyricsLoadedFor = key; renderLyrics(); return; }
+  try {
+    const result = await invoke("get_lyrics", { artist: track.artist || "", track: track.title || "", album: track.album || "" });
+    if (request !== lyricRequest || trackKey(current) !== key) return;
+    lyricsLines = (result && Array.isArray(result.lines) ? result.lines : [])
+      .map(line => ({ time: Number(line.time) || 0, text: String(line.text || "") }))
+      .filter(line => line.text);
+    lyricsPlain = result && result.plain ? String(result.plain) : null;
+    lyricsTrackKey = key;
+    lyricsLoadedFor = key;
+    renderLyrics();
+  } catch (e) {
+    if (request === lyricRequest) {
+      lyricsLoadedFor = key;
+      renderLyrics();
+    }
+  }
+}
 function setPlayIcon(playing) {
-  setText("playBtn", playing ? "⏸" : "▶");
-  setText("lPlay", playing ? "⏸" : "▶");
+  ["playBtn", "lPlay"].forEach(id => {
+    const button = el(id);
+    if (!button) return;
+    button.textContent = playing ? "⏸" : "▶";
+    button.title = playing ? "Pausar" : "Tocar";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(playing));
+  });
 }
 async function playTrack(raw) {
   const t0 = normTrack(raw);
@@ -283,6 +344,7 @@ async function playTrack(raw) {
       const s = await invoke("record_play", { videoId: t.videoId, title: t.title, artist: t.artist, album: t.album || "", coverUrl: t.cover || null, tags });
       state = { ...state, ...s, favorites: new Set(s.favorites || []) };
     } catch (_) { recordLocal(t, tags); }
+    renderFavoriteState();
     // 3) Resolve o áudio direto (YouTube) — música inteira.
     try {
       const res = await invoke("resolve_audio", { videoId: t.videoId });
@@ -292,11 +354,7 @@ async function playTrack(raw) {
       await audio.play();
     } catch (e) { alert("Não consegui resolver o áudio dessa faixa: " + e); return; }
     // 4) Letra sincronizada.
-    try {
-      const ly = await invoke("get_lyrics", { artist: t.artist, track: t.title, album: t.album || "" });
-      if (ly.lines && ly.lines.length) lyricsLines = ly.lines;
-      renderLyrics();
-    } catch (_) {}
+    await loadLyrics(t);
   } else {
     recordLocal(t0, tags);
     // Modo navegador (prévia web): prévia de 30s do iTunes, só para teste.
@@ -311,6 +369,7 @@ async function playTrack(raw) {
     } catch (_) { alert("Não consegui tocar a prévia agora."); return; }
   }
   setPlayIcon(true);
+  renderFavoriteState();
   renderAll(); saveLocal();
 }
 function recordLocal(t, tags) {
@@ -318,7 +377,7 @@ function recordLocal(t, tags) {
   state.artistPlays[t.artist] = (state.artistPlays[t.artist] || 0) + 1;
   if (t.album) state.albumPlays[t.album] = (state.albumPlays[t.album] || 0) + 1;
   (tags || []).forEach(tag => { state.tagPlays[tag] = (state.tagPlays[tag] || 0) + 1; });
-  state.history = [{ title: t.title, artist: t.artist, album: t.album || "", cover_url: t.cover, played_at: new Date().toISOString(), count: state.playCounts[t.title] },
+  state.history = [{ video_id: t.videoId || "", title: t.title, artist: t.artist, album: t.album || "", cover_url: t.cover, played_at: new Date().toISOString(), count: state.playCounts[t.title] },
     ...state.history.filter(h => h.title !== t.title)].slice(0, 200);
   state.nowQueue = [t.title, ...state.nowQueue.filter(x => x !== t.title)].slice(0, 50);
 }
@@ -330,66 +389,247 @@ function playAlbum(albumId) {
 function togglePlay() {
   if (!audio) return;
   if (!audio.src) { playTrack(current); return; }
-  if (audio.paused) { audio.play().catch(() => {}); setPlayIcon(true); }
-  else { audio.pause(); setPlayIcon(false); }
+  if (audio.paused) audio.play().catch(error => { console.warn("[Braza] play", error); setPlayIcon(false); });
+  else audio.pause();
 }
 if (audio) {
+  audio.addEventListener("play", () => setPlayIcon(true));
+  audio.addEventListener("pause", () => setPlayIcon(false));
+  audio.addEventListener("volumechange", syncVolumeUI);
   audio.addEventListener("timeupdate", () => {
     try {
-      const t = audio.currentTime || 0, d = audio.duration || current.dur || 180;
+      const t = audio.currentTime || 0;
       setText("curTime", fmt(t)); setText("lCur", fmt(t));
       setVal("seek", t); setVal("lSeek", t);
       const idx = [...lyricsLines].reverse().findIndex(l => l.time <= t);
       const active = idx === -1 ? -1 : lyricsLines.length - 1 - idx;
-      document.querySelectorAll("#lyricsLines p").forEach((p, i) => {
+      document.querySelectorAll("#lyricsLines p[data-t]").forEach((p, i) => {
         p.classList.toggle("active", i === active);
         if (i === active) p.scrollIntoView({ block: "center", behavior: "smooth" });
       });
     } catch (e) { console.error("[Braza] timeupdate", e); }
   });
-  audio.addEventListener("ended", () => { try { nextTrack(); } catch (_) {} });
+  audio.addEventListener("loadedmetadata", () => {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : current.dur || 180;
+    setMax("seek", duration); setMax("lSeek", duration); setText("durTime", fmt(duration)); setText("lDur", fmt(duration));
+  });
+  audio.addEventListener("ended", () => { if (!audio.loop) nextTrack(); });
+  audio.addEventListener("error", () => setPlayIcon(false));
 }
 function nextTrack() {
+  if (!TRACKS.length) return;
   if (shuffleOn) { playTrack(TRACKS[Math.floor(Math.random() * TRACKS.length)]); return; }
   const i = TRACKS.findIndex(t => t.title === current.title);
-  playTrack(TRACKS[(i + 1) % TRACKS.length]);
+  playTrack(TRACKS[(Math.max(-1, i) + 1) % TRACKS.length]);
 }
 function prevTrack() {
+  if (!TRACKS.length) return;
+  if (audio && audio.currentTime > 3) { audio.currentTime = 0; return; }
   const i = TRACKS.findIndex(t => t.title === current.title);
-  playTrack(TRACKS[(i - 1 + TRACKS.length) % TRACKS.length]);
+  playTrack(TRACKS[(Math.max(0, i) - 1 + TRACKS.length) % TRACKS.length]);
 }
 function toggleShuffle() {
   shuffleOn = !shuffleOn;
-  ["shuffleBtn", "lShuffle"].forEach(id => { const b = el(id); if (b) b.style.color = shuffleOn ? "var(--mint)" : ""; });
+  ["shuffleBtn", "lShuffle"].forEach(id => {
+    const b = el(id); if (!b) return;
+    b.style.color = shuffleOn ? "var(--mint)" : "";
+    b.setAttribute("aria-pressed", String(shuffleOn));
+  });
 }
 function toggleRepeat() {
   if (!audio) return;
   audio.loop = !audio.loop;
-  ["repeatBtn", "lRepeat"].forEach(id => { const b = el(id); if (b) b.style.color = audio.loop ? "var(--mint)" : ""; });
+  ["repeatBtn", "lRepeat"].forEach(id => {
+    const b = el(id); if (!b) return;
+    b.style.color = audio.loop ? "var(--mint)" : "";
+    b.setAttribute("aria-pressed", String(audio.loop));
+  });
 }
+function syncVolumeUI() {
+  if (!audio) return;
+  const muted = audio.muted || audio.volume <= 0;
+  setVal("vol", muted ? 0 : Math.round(audio.volume * 100));
+  const button = el("volMuteBtn");
+  if (button) {
+    button.textContent = muted ? "🔇" : audio.volume < 0.5 ? "🔉" : "🔊";
+    button.title = muted ? "Ativar som" : "Silenciar";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(muted));
+  }
+}
+function setVolumeValue(percent, persist = true) {
+  if (!audio) return;
+  const value = Math.max(0, Math.min(100, Number(percent) || 0)) / 100;
+  if (value > 0) lastVolume = value;
+  audio.volume = value;
+  audio.muted = value === 0;
+  state.volume = value;
+  syncVolumeUI();
+  if (persist) saveLocal();
+}
+function toggleMute() {
+  if (!audio) return;
+  if (audio.muted || audio.volume <= 0) {
+    audio.muted = false;
+    audio.volume = lastVolume || Number(state.volume) || 0.8;
+  } else {
+    lastVolume = audio.volume;
+    audio.muted = true;
+  }
+  state.volume = audio.muted ? 0 : audio.volume;
+  syncVolumeUI(); saveLocal();
+}
+function trackFavoriteKey(track) { return String(track && (track.videoId || track.video_id || track.title) || ""); }
+function isFavorite(track) {
+  if (!(state.favorites instanceof Set)) state.favorites = new Set(state.favorites || []);
+  return state.favorites.has(trackFavoriteKey(track)) || state.favorites.has(track && track.title);
+}
+function renderFavoriteState() {
+  const favorite = isFavorite(current);
+  const button = el("favBtn");
+  if (!button) return;
+  button.textContent = favorite ? "♥" : "♡";
+  button.title = favorite ? "Remover dos favoritos" : "Adicionar aos favoritos";
+  button.setAttribute("aria-label", button.title);
+  button.setAttribute("aria-pressed", String(favorite));
+}
+async function toggleFavorite() {
+  const key = trackFavoriteKey(current);
+  if (!key) return;
+  const wasFavorite = isFavorite(current);
+  let synced = false;
+  if (isTauriNow()) {
+    try {
+      const result = await invoke("toggle_favorite", { videoId: current.videoId || current.title });
+      if (result && Array.isArray(result.favorites)) {
+        state = { ...state, ...result, favorites: new Set(result.favorites) };
+        synced = true;
+      }
+    } catch (error) { console.warn("[Braza] favorite", error); }
+  }
+  if (!synced) {
+    if (wasFavorite) state.favorites.delete(key);
+    else state.favorites.add(key);
+  }
+  renderFavoriteState(); saveLocal();
+  if (currentSection) renderSection(currentSection);
+}
+function setActiveNav(activeId) {
+  ["navHome", "navSearch", "navSaved", "navSettings", "navFavorites", "navHistory", "navFiles"].forEach(id => {
+    const button = el(id); if (button) button.classList.toggle("active", id === activeId);
+  });
+}
+function emptyMessage(message) {
+  const p = document.createElement("p"); p.className = "section-empty"; p.textContent = message; return p;
+}
+function allKnownTracks() {
+  const list = [...TRACKS];
+  (state.history || []).forEach(record => {
+    const track = normTrack(record);
+    if (!track || !track.title) return;
+    if (!list.some(item => trackFavoriteKey(item) === trackFavoriteKey(track) || item.title === track.title)) list.push(track);
+  });
+  return list;
+}
+function collectionButton(track) {
+  const button = document.createElement("button");
+  button.className = "collection-track";
+  const cover = document.createElement("img"); cover.src = track.cover || "assets/v1.jpg"; cover.alt = "";
+  const meta = document.createElement("span"); meta.className = "meta";
+  const title = document.createElement("span"); title.className = "title"; title.textContent = track.title || "Faixa";
+  const artist = document.createElement("span"); artist.className = "artist"; artist.textContent = track.artist || "Artista desconhecido";
+  meta.append(title, artist);
+  const play = document.createElement("span"); play.className = "play-mark"; play.textContent = "▶";
+  button.append(cover, meta, play);
+  button.addEventListener("click", () => playTrack(track));
+  return button;
+}
+function renderSection(page) {
+  const content = el("sectionContent"); if (!content) return;
+  content.replaceChildren();
+  if (page === "favorites" || page === "saved") {
+    const favorites = allKnownTracks().filter(isFavorite);
+    if (!favorites.length) { content.appendChild(emptyMessage("Ainda não há músicas salvas. Use o coração no player para adicionar uma faixa.")); return; }
+    const list = document.createElement("div"); list.className = "collection-list";
+    favorites.forEach(track => list.appendChild(collectionButton(track)));
+    content.appendChild(list); return;
+  }
+  if (page === "history") {
+    const tracksByPlay = (state.history || []).map(normTrack).filter(track => track && track.title);
+    if (!tracksByPlay.length) { content.appendChild(emptyMessage("Seu histórico de reprodução aparecerá aqui.")); return; }
+    const list = document.createElement("div"); list.className = "collection-list";
+    tracksByPlay.forEach(track => list.appendChild(collectionButton(track)));
+    content.appendChild(list); return;
+  }
+  if (page === "settings") {
+    const card = document.createElement("div"); card.className = "settings-card";
+    const label = document.createElement("label"); label.htmlFor = "sectionVolume"; label.textContent = "Volume";
+    const controls = document.createElement("div"); controls.className = "settings-volume";
+    const mute = document.createElement("button"); mute.id = "sectionMute"; mute.type = "button"; mute.className = "volume-toggle";
+    mute.textContent = audio && (audio.muted || audio.volume === 0) ? "🔇" : "🔊"; mute.title = "Silenciar ou ativar o som";
+    mute.addEventListener("click", toggleMute);
+    const range = document.createElement("input"); range.id = "sectionVolume"; range.type = "range"; range.min = "0"; range.max = "100"; range.value = String(audio && !audio.muted ? Math.round(audio.volume * 100) : 0);
+    range.setAttribute("aria-label", "Volume"); range.addEventListener("input", event => setVolumeValue(event.target.value));
+    controls.append(mute, range);
+    const updateButton = document.createElement("button");
+    updateButton.id = "checkUpdatesBtn"; updateButton.type = "button"; updateButton.className = "check-update";
+    updateButton.textContent = "Verificar atualizações";
+    const status = document.createElement("p"); status.id = "updateStatus"; status.className = "update-status";
+    card.append(label, controls, updateButton, status); content.appendChild(card); return;
+  }
+  content.appendChild(emptyMessage(page === "files"
+    ? "A área de arquivos está pronta. Depois você me diz como quer escolher e organizar suas músicas."
+    : "Esta seção está pronta para receber o conteúdo que você escolher."));
+}
+function showSection(page, navId, title) {
+  currentSection = page;
+  const home = el("homeView"), section = el("sectionView"), lyrics = el("lyricsView");
+  if (home) home.hidden = true;
+  if (section) section.hidden = false;
+  if (lyrics) lyrics.classList.remove("open");
+  closeSearch();
+  setText("sectionTitle", title);
+  setActiveNav(navId);
+  renderSection(page);
+}
+function showHome() {
+  currentSection = null;
+  const home = el("homeView"), section = el("sectionView"), lyrics = el("lyricsView");
+  if (home) { home.hidden = false; home.scrollTo({ top: 0, behavior: "smooth" }); }
+  if (section) section.hidden = true;
+  if (lyrics) lyrics.classList.remove("open");
+  closeSearch(); setActiveNav("navHome");
+}
+function openLyrics() {
+  const view = el("lyricsView"); if (view) view.classList.add("open");
+  if (lyricsLoadedFor !== trackKey(current)) loadLyrics(current);
+}
+function closeLyrics() { const view = el("lyricsView"); if (view) view.classList.remove("open"); }
 on("playBtn", "click", togglePlay); on("lPlay", "click", togglePlay);
 on("nextBtn", "click", nextTrack); on("lNext", "click", nextTrack);
 on("prevBtn", "click", prevTrack); on("lPrev", "click", prevTrack);
 on("shuffleBtn", "click", toggleShuffle); on("lShuffle", "click", toggleShuffle);
 on("repeatBtn", "click", toggleRepeat); on("lRepeat", "click", toggleRepeat);
 on("heroPlay", "click", () => playTrack(TRACKS[9]));
-on("seek", "input", e => { if (audio) audio.currentTime = +e.target.value; });
-on("lSeek", "input", e => { if (audio) audio.currentTime = +e.target.value; });
-on("vol", "input", e => { if (audio) audio.volume = e.target.value / 100; });
-on("openLyricsBtn", "click", () => { const v = el("lyricsView"); if (v) v.classList.add("open"); });
-on("playerCover", "click", () => { const v = el("lyricsView"); if (v) v.classList.add("open"); });
-on("closeLyrics", "click", () => { const v = el("lyricsView"); if (v) v.classList.remove("open"); });
-on("navHome", "click", () => {
-  const lv = el("lyricsView"); if (lv) lv.classList.remove("open");
-  closeSearch();
-  const main = el("homeView"); if (main) main.scrollTo({ top: 0, behavior: "smooth" });
-});
-on("favBtn", "click", async () => {
-  if (isTauriNow()) { try { await invoke("toggle_favorite", { videoId: current.videoId || current.title }); } catch (_) {} }
-  if (state.favorites.has(current.title)) state.favorites.delete(current.title);
-  else state.favorites.add(current.title);
-  setText("favBtn", state.favorites.has(current.title) ? "♥" : "♡");
-  saveLocal();
+on("seek", "input", e => { if (audio && audio.readyState > 0) { try { audio.currentTime = +e.target.value; } catch (_) {} } });
+on("lSeek", "input", e => { if (audio && audio.readyState > 0) { try { audio.currentTime = +e.target.value; } catch (_) {} } });
+on("vol", "input", e => setVolumeValue(e.target.value));
+on("volMuteBtn", "click", toggleMute);
+on("openLyricsBtn", "click", openLyrics); on("playerCover", "click", openLyrics);
+on("closeLyrics", "click", closeLyrics); on("sectionBack", "click", showHome); on("navHome", "click", showHome);
+on("navSaved", "click", () => showSection("saved", "navSaved", "Salvos"));
+on("navFavorites", "click", () => showSection("favorites", "navFavorites", "Favoritos"));
+on("navSettings", "click", () => showSection("settings", "navSettings", "Configurações"));
+on("heroSettingsBtn", "click", () => showSection("settings", "navSettings", "Configurações"));
+on("navHistory", "click", () => showSection("history", "navHistory", "Histórico"));
+on("navFiles", "click", () => showSection("files", "navFiles", "Arquivos"));
+on("checkUpdatesBtn", "click", () => checkUpdate(true));
+on("favBtn", "click", toggleFavorite);
+on("lyricsLines", "click", event => {
+  const line = event.target.closest("p[data-t]");
+  if (line && audio && Number.isFinite(Number(line.dataset.t))) {
+    try { audio.currentTime = Number(line.dataset.t); } catch (_) {}
+  }
 });
 
 /* ---- Fechar o app (barra de título própria, sem a branca) ---- */
@@ -410,12 +650,13 @@ function localMatches(q) {
   return out.slice(0, 6);
 }
 async function liveSearch(q) {
+  const mySeq = ++searchSeq;
   const box = el("sugBox"); if (!box) return;
+  q = String(q || "");
   if (q.trim().length < 2) { box.innerHTML = ""; return; }
   const local = localMatches(q);
   box.innerHTML = `<h3>No Braza</h3>` + (local.map(t => sugItem(t)).join("") || `<p class="search-empty">Nada por aqui ainda.</p>`) + `<h3>Mais resultados</h3><p class="search-empty">Buscando…</p>`;
   bindSug();
-  const mySeq = ++searchSeq;
   let online = [];
   if (isTauriNow()) {
     try {
@@ -448,44 +689,75 @@ function sugItem(t) {
 }
 function bindSug() {
   document.querySelectorAll(".sug-item").forEach(elm => { elm.onclick = () => {
-    const found = TRACKS.find(x => x.title === elm.dataset.title)
-      || (window._lastOnline || []).find(x => x.title === elm.dataset.title)
-      || { title: elm.dataset.title, artist: elm.dataset.artist, album: "", dur: 180, cover: "assets/v1.jpg", videoId: "" };
+    const title = elm.dataset.title || "", artist = elm.dataset.artist || "";
+    const matches = x => x.title === title && normKey(x.artist) === normKey(artist);
+    const found = TRACKS.find(matches)
+      || (window._lastOnline || []).find(matches)
+      || { title, artist, album: "", dur: 180, cover: "assets/v1.jpg", videoId: "" };
     closeSearch();
     playTrack(normTrack(found));
   }; });
 }
-function openSearch() { const v = el("searchView"); if (v) v.classList.add("open"); const i = el("searchInput"); if (i) i.focus(); }
-function closeSearch() { const v = el("searchView"); if (v) v.classList.remove("open"); }
+function openSearch() {
+  const section = el("sectionView"), home = el("homeView"), view = el("searchView");
+  if (section) section.hidden = true;
+  if (home) home.hidden = false;
+  currentSection = null;
+  closeLyrics(); setActiveNav("navSearch");
+  if (view) view.classList.add("open");
+  const input = el("searchInput"); if (input) input.focus();
+}
+function closeSearch() {
+  const view = el("searchView"); if (view) view.classList.remove("open");
+  if (!currentSection) setActiveNav("navHome");
+}
 on("navSearch", "click", openSearch);
 on("closeSearch", "click", closeSearch);
 on("clearSearch", "click", () => {
-  const i = el("searchInput"); if (i) { i.value = ""; i.focus(); }
-  const c = el("clearSearch"); if (c) c.classList.remove("show");
+  const input = el("searchInput"); if (input) { input.value = ""; input.focus(); }
+  searchSeq++;
+  const clear = el("clearSearch"); if (clear) clear.classList.remove("show");
   const box = el("sugBox"); if (box) box.innerHTML = "";
 });
-on("searchInput", "input", e => {
-  const c = el("clearSearch"); if (c) c.classList.toggle("show", !!e.target.value);
+on("searchInput", "input", event => {
+  const clear = el("clearSearch"); if (clear) clear.classList.toggle("show", !!event.target.value);
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => liveSearch(e.target.value), 280);
+  searchTimer = setTimeout(() => liveSearch(event.target.value), 280);
 });
-on("doSearch", "click", () => { const i = el("searchInput"); liveSearch(i ? i.value : ""); });
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { closeSearch(); const lv = el("lyricsView"); if (lv) lv.classList.remove("open"); }
+on("searchInput", "keydown", event => {
+  if (event.key === "Enter") { event.preventDefault(); liveSearch(event.target.value); }
+});
+on("doSearch", "click", () => { const input = el("searchInput"); liveSearch(input ? input.value : ""); });
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") { closeSearch(); closeLyrics(); }
 });
 
 /* ---- Atualização via GitHub Releases ---- */
 let pendingUpdate = null;
-async function checkUpdate() {
-  if (!isTauriNow()) return;
+async function checkUpdate(showStatus = false) {
+  if (!isTauriNow()) {
+    if (showStatus) setText("updateStatus", "A verificação está disponível no aplicativo instalado.");
+    return;
+  }
   try {
     const info = await invoke("check_update");
-    if (info && info.available) {
-      pendingUpdate = info;
-      setText("updateText", `Braza ${info.latestVersion} disponível (você está na ${info.currentVersion}).`);
-      const m = el("updateModal"); if (m) m.classList.add("open");
+    const latestVersion = info && (info.latestVersion || info.latest_version) || "";
+    const currentVersion = info && (info.currentVersion || info.current_version) || "";
+    const downloadUrl = info && (info.downloadUrl || info.download_url) || "";
+    pendingUpdate = { ...info, latestVersion, currentVersion, downloadUrl };
+    if (info && info.available && downloadUrl) {
+      setText("updateText", `Braza ${latestVersion} disponível (você está na ${currentVersion}).`);
+      const modal = el("updateModal"); if (modal) modal.classList.add("open");
+      setText("updateStatus", `Versão ${latestVersion} disponível.`);
+    } else if (showStatus) {
+      setText("updateStatus", currentVersion
+        ? `Você já está na versão mais recente (${currentVersion}).`
+        : "Não encontrei uma atualização disponível.");
     }
-  } catch (_) {}
+  } catch (error) {
+    if (showStatus) setText("updateStatus", "Não consegui consultar as atualizações agora.");
+    console.warn("[Braza] check update", error);
+  }
 }
 on("updateLater", "click", () => { const m = el("updateModal"); if (m) m.classList.remove("open"); });
 on("updateNow", "click", async () => {
@@ -494,6 +766,7 @@ on("updateNow", "click", async () => {
   try { await invoke("apply_update", { downloadUrl: pendingUpdate.downloadUrl }); }
   catch (e) { alert("Não consegui baixar a atualização: " + e); setText("updateNow", "Atualizar agora"); }
 });
+setVolumeValue(Number(state.volume ?? 0.8) * 100, false);
 
 /* ---- Boot: render síncrono primeiro, depois o estado salvo ---- */
 try { setTrackUI(current); } catch (e) { console.error("[Braza] boot UI", e); }
@@ -501,6 +774,9 @@ try { renderAll(); } catch (e) { console.error("[Braza] boot render", e); }
 try { applyPalette(PALETTES.flowerboy); } catch (e) { console.error("[Braza] boot palette", e); }
 (async () => {
   try { await loadState(); } catch (_) {}
-  try { setTrackUI(current); renderAll(); } catch (e) { console.error("[Braza] boot state", e); }
+  try {
+    setVolumeValue(Number(state.volume ?? 0.8) * 100, false);
+    setTrackUI(current); renderAll(); renderFavoriteState();
+  } catch (e) { console.error("[Braza] boot state", e); }
   try { await checkUpdate(); } catch (_) {}
 })();

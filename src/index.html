@@ -17,12 +17,12 @@
     <div class="side-logo" title="Braza">~</div>
     <button class="side-btn active" id="navHome" title="Início">⌂</button>
     <button class="side-btn" id="navSearch" title="Buscar">⌕</button>
-    <button class="side-btn" title="Salvos">▤</button>
-    <button class="side-btn" title="Configurações">⚙</button>
+    <button class="side-btn" id="navSaved" title="Salvos" aria-label="Salvos">▤</button>
+    <button class="side-btn" id="navSettings" title="Configurações" aria-label="Configurações">⚙</button>
     <div class="side-sep"></div>
-    <button class="side-btn fav" title="Favoritos">♥</button>
-    <button class="side-btn hist" title="Histórico">◷</button>
-    <button class="side-btn files" title="Arquivos">♪</button>
+    <button class="side-btn fav" id="navFavorites" title="Favoritos" aria-label="Favoritos">♥</button>
+    <button class="side-btn hist" id="navHistory" title="Histórico" aria-label="Histórico">◷</button>
+    <button class="side-btn files" id="navFiles" title="Arquivos" aria-label="Arquivos">♪</button>
     <div class="side-spacer"></div>
     <div class="side-avatar" title="Guilherme">G</div>
   </nav>
@@ -32,7 +32,7 @@
       <h1>Braza</h1>
       <div class="hero-row">
         <button class="btn-play" id="heroPlay">▶&nbsp; Play</button>
-        <button class="btn-adjust" title="Ajustar">⚙</button>
+        <button class="btn-adjust" id="heroSettingsBtn" title="Configurações" aria-label="Configurações">⚙</button>
       </div>
     </header>
 
@@ -52,6 +52,13 @@
       <div class="back-row" id="backRow"></div>
     </section>
   </main>
+  <section class="section-view" id="sectionView" aria-live="polite" hidden>
+    <header class="section-head">
+      <button class="section-back" id="sectionBack" title="Voltar ao início">← Início</button>
+      <h1 id="sectionTitle"></h1>
+    </header>
+    <div class="section-content" id="sectionContent"></div>
+  </section>
 </div>
 
 <!-- Player fixo -->
@@ -70,7 +77,7 @@
       <button id="prevBtn" title="Anterior">⏮</button>
       <button class="play" id="playBtn" title="Tocar/Pausar">▶</button>
       <button id="nextBtn" title="Próxima">⏭</button>
-      <button id="repeatBtn" title="Repetir">↻</button>
+      <button id="repeatBtn" title="Repetir faixa" aria-label="Repetir faixa" aria-pressed="false">↻</button>
     </div>
     <div class="progress">
       <span id="curTime">0:23</span>
@@ -80,8 +87,8 @@
   </div>
   <div class="right">
     <button id="openLyricsBtn" title="Letra" class="hide-m">≣</button>
-    <span title="Volume">🔊</span>
-    <input type="range" id="vol" min="0" max="100" value="80">
+    <button id="volMuteBtn" class="volume-toggle" type="button" title="Silenciar" aria-label="Silenciar" aria-pressed="false">🔊</button>
+    <input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume">
   </div>
 </footer>
 
