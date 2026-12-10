@@ -1,6 +1,6 @@
 [package]
 name = "braza"
-version = "0.1.1"
+version = "0.1.2"
 description = "Braza - aplicativo de música leve para Windows (Rust + Tauri)"
 authors = ["Guilherme"]
 edition = "2021"
