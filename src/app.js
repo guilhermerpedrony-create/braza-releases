@@ -574,6 +574,7 @@ function renderSection(page) {
     const updateButton = document.createElement("button");
     updateButton.id = "checkUpdatesBtn"; updateButton.type = "button"; updateButton.className = "check-update";
     updateButton.textContent = "Verificar atualizações";
+    updateButton.addEventListener("click", () => checkUpdate(true));
     const status = document.createElement("p"); status.id = "updateStatus"; status.className = "update-status";
     card.append(label, controls, updateButton, status); content.appendChild(card); return;
   }
@@ -623,7 +624,6 @@ on("navSettings", "click", () => showSection("settings", "navSettings", "Configu
 on("heroSettingsBtn", "click", () => showSection("settings", "navSettings", "Configurações"));
 on("navHistory", "click", () => showSection("history", "navHistory", "Histórico"));
 on("navFiles", "click", () => showSection("files", "navFiles", "Arquivos"));
-on("checkUpdatesBtn", "click", () => checkUpdate(true));
 on("favBtn", "click", toggleFavorite);
 on("lyricsLines", "click", event => {
   const line = event.target.closest("p[data-t]");
