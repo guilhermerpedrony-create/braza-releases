@@ -1,14 +1,53 @@
-/* Braza — frontend (Tauri + fallback navegador).
+/* Braza v0.1.1 — frontend (Tauri + fallback navegador).
    Mesma interface da prévia aprovada. Quando roda no Tauri, chama o
-   backend Rust via `window.__TAURI__.core.invoke`. Quando aberto no
-   navegador (sem Tauri), cai no modo de demonstração: busca local +
-   prévia de 30s e histórico no localStorage. A música inteira, via
-   stream direto do YouTube, só existe com o backend Rust (.exe). */
+   backend Rust via invoke. Quando aberto no navegador (sem Tauri),
+   cai no modo de demonstração: busca local + prévia de 30s e
+   histórico no localStorage. A música inteira, via stream direto
+   do YouTube, só existe com o backend Rust (.exe).
 
-const isTauri = !!(window.__TAURI__ && window.__TAURI__.core);
+   Correções da v0.1.1 (o .exe v0.1.0 ficava só na tela inicial):
+   - Detecção Tauri robusta: window.__TAURI__.core.invoke OU
+     window.__TAURI_INTERNALS__.invoke (Tauri v2 só expõe
+     window.__TAURI__ quando app.withGlobalTauri é true, e o
+     tauri.conf.json da v0.1.0 não tinha isso — por isso o invoke
+     nunca acontecia no .exe e o app caía no modo de demonstração).
+   - As faixas do catálogo local não têm videoId: antes de tocar,
+     o videoId real é buscado por título/artista (search_music) e
+     só então resolve_audio é chamado — nunca outra música no lugar.
+   - Render inicial síncrono antes de qualquer await: as listas
+     sempre aparecem do catálogo local, mesmo se o estado salvo
+     ou a busca falharem. Nenhum elemento ausente trava o script. */
+
+/* Não deixa um erro solto travar a tela inteira. */
+window.addEventListener("error", (e) => { try { console.error("[Braza]", e.message); } catch (_) {} });
+window.addEventListener("unhandledrejection", (e) => { try { console.error("[Braza]", e.reason); } catch (_) {} });
+
+/* ---- Helpers seguros: elemento ausente nunca trava o script ---- */
+function el(id) { try { return document.getElementById(id); } catch (_) { return null; } }
+function on(id, ev, fn) { const n = el(id); if (n) n.addEventListener(ev, fn); }
+function setText(id, txt) { const n = el(id); if (n) n.textContent = txt; }
+function setSrc(id, src) { const n = el(id); if (n) n.src = src; }
+function setMax(id, v) { const n = el(id); if (n) n.max = v; }
+function setVal(id, v) { const n = el(id); if (n) n.value = v; }
+
+/* ---- Detecção Tauri (robusta, reavaliada a cada chamada) ---- */
+function tauriInvokeFn() {
+  try {
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === "function")
+      return (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+    if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function")
+      return (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+    if (window.__TAURI__ && typeof window.__TAURI__.invoke === "function")
+      return (cmd, args) => window.__TAURI__.invoke(cmd, args);
+  } catch (_) {}
+  return null;
+}
+function isTauriNow() { return !!tauriInvokeFn(); }
+const isTauri = isTauriNow();
 async function invoke(cmd, args) {
-  if (!isTauri) throw new Error("sem Tauri");
-  return window.__TAURI__.core.invoke(cmd, args || {});
+  const fn = tauriInvokeFn();
+  if (!fn) throw new Error("sem Tauri");
+  return fn(cmd, args || {});
 }
 
 /* ---- Catálogo de demonstração (mesmos 9 álbuns da foto) ---- */
@@ -58,6 +97,7 @@ const LS_KEY = "braza-state-v1";
 let state = { history: [], playCounts: {}, artistPlays: {}, tagPlays: {}, albumPlays: {}, favorites: new Set(), nowQueue: [], currentVideoId: null, currentPosition: 0 };
 let current = TRACKS[9];
 let lyricsLines = LYRICS_SEE_YOU_AGAIN.map(([time, text]) => ({ time, text }));
+let shuffleOn = false;
 
 function loadLocal() {
   try {
@@ -73,12 +113,57 @@ function saveLocal() {
   } catch (_) {}
 }
 async function loadState() {
-  if (isTauri) {
+  if (isTauriNow()) {
     try { const s = await invoke("get_state"); state = { ...state, ...s, favorites: new Set(s.favorites || []) }; return; } catch (_) {}
   }
   loadLocal();
 }
 function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+/* ---- Normalização de faixa (backend devolve snake_case) ---- */
+function normTrack(t) {
+  if (!t) return null;
+  return {
+    videoId: t.videoId || t.video_id || "",
+    title: t.title || "",
+    artist: t.artist || "",
+    album: t.album || "",
+    dur: t.dur || t.duration_seconds || t.duration || 180,
+    cover: t.cover || t.cover_url || t.coverUrl || "assets/flowerboy.jpg",
+    palette: t.palette || null,
+  };
+}
+function normKey(s) {
+  return String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/\([^)]*\)/g, "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/* Resolve o videoId real de uma faixa do catálogo local (videoId "").
+   Busca por artista + título e só aceita o resultado cujo título
+   bate exatamente (sem parênteses/acentos) — nunca toca outra
+   música no lugar. Sem videoId, devolve "" e quem chamou avisa. */
+const videoIdCache = new Map();
+async function resolveVideoId(t) {
+  if (!t) return "";
+  if (t.videoId) return t.videoId;
+  const key = (t.title || "") + "|" + (t.artist || "");
+  if (videoIdCache.has(key)) return videoIdCache.get(key);
+  let found = "";
+  if (isTauriNow()) {
+    try {
+      const res = await invoke("search_music", { query: (t.artist ? t.artist + " " : "") + t.title });
+      const want = normKey(t.title);
+      const wantArtist = normKey(t.artist);
+      const list = (res || []).map(normTrack).filter(Boolean);
+      const pick = list.find(x => normKey(x.title) === want && wantArtist && normKey(x.artist).includes(wantArtist))
+        || list.find(x => normKey(x.title) === want && wantArtist && wantArtist.includes(normKey(x.artist)))
+        || list.find(x => normKey(x.title) === want);
+      if (pick) found = pick.videoId || "";
+    } catch (_) { found = ""; }
+  }
+  videoIdCache.set(key, found);
+  return found;
+}
 
 /* ---- Recomendação (espelha recommend.rs) ---- */
 function albumScore(a) {
@@ -94,107 +179,138 @@ function badgeFor(a) {
   return ["Em alta", ""];
 }
 
-/* ---- Render ---- */
-const $ = id => document.getElementById(id);
+/* ---- Render (cada seção se protege sozinha) ---- */
 function renderAlbums() {
-  const ranked = [...ALBUMS].sort((a, b) => albumScore(b) - albumScore(a));
-  $("albumsGrid").innerHTML = ranked.map(a => {
-    const [badge, cls] = badgeFor(a);
-    return `<button class="album" data-album="${a.id}">
-      <img src="${a.cover}" alt="${a.title}" onerror="this.style.background='#222'">
-      <div class="t">${a.title}</div><div class="a">${a.artist}</div>
-      <span class="tag ${cls}">${badge}</span></button>`;
-  }).join("");
-  const top = ranked[0];
-  $("albumsHint").textContent = top && (state.artistPlays[top.artist] || 0) > 0
-    ? `Em alta agora · pesando ${top.artist}` : "Em alta agora";
-  document.querySelectorAll(".album").forEach(el => el.onclick = () => playAlbum(el.dataset.album));
+  try {
+    const grid = el("albumsGrid"); if (!grid) return;
+    const ranked = [...ALBUMS].sort((a, b) => albumScore(b) - albumScore(a));
+    grid.innerHTML = ranked.map(a => {
+      const [badge, cls] = badgeFor(a);
+      return `<button class="album" data-album="${a.id}">
+        <img src="${a.cover}" alt="${a.title}" onerror="this.style.background='#222'">
+        <div class="t">${a.title}</div><div class="a">${a.artist}</div>
+        <span class="tag ${cls}">${badge}</span></button>`;
+    }).join("");
+    const top = ranked[0];
+    setText("albumsHint", top && (state.artistPlays[top.artist] || 0) > 0
+      ? `Em alta agora · pesando ${top.artist}` : "Em alta agora");
+    document.querySelectorAll(".album").forEach(elm => { elm.onclick = () => playAlbum(elm.dataset.album); });
+  } catch (e) { console.error("[Braza] renderAlbums", e); }
 }
 function renderNow() {
-  const queue = state.nowQueue.length ? state.nowQueue : TRACKS.slice(0, 9).map(t => t.title);
-  const list = queue.slice(0, 9).map(key => TRACKS.find(t => t.title === key || t.videoId === key) || TRACKS[0]);
-  $("nowList").innerHTML = list.map(t => {
-    const playing = current && current.title === t.title;
-    return `<button class="track ${playing ? "playing" : ""}" data-track="${t.title}">
-      <img src="${t.cover}" alt=""><span style="min-width:0;text-align:left">
-      <div class="tt">${t.title}</div><div class="aa">${t.artist}</div></span>
-      ${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}
-      <span class="dur">${fmt(t.dur)}</span></button>`;
-  }).join("");
-  document.querySelectorAll(".track").forEach(el => el.onclick = () => {
-    const t = TRACKS.find(x => x.title === el.dataset.track); if (t) playTrack(t);
-  });
+  try {
+    const listEl = el("nowList"); if (!listEl) return;
+    const queue = state.nowQueue.length ? state.nowQueue : TRACKS.slice(0, 9).map(t => t.title);
+    const list = queue.slice(0, 9).map(key => TRACKS.find(t => t.title === key || t.videoId === key) || TRACKS[0]);
+    listEl.innerHTML = list.map(t => {
+      const playing = current && current.title === t.title;
+      return `<button class="track ${playing ? "playing" : ""}" data-track="${t.title}">
+        <img src="${t.cover}" alt=""><span style="min-width:0;text-align:left">
+        <div class="tt">${t.title}</div><div class="aa">${t.artist}</div></span>
+        ${playing ? '<span class="eq"><i></i><i></i><i></i></span>' : ""}
+        <span class="dur">${fmt(t.dur)}</span></button>`;
+    }).join("");
+    document.querySelectorAll(".track").forEach(elm => { elm.onclick = () => { const t = TRACKS.find(x => x.title === elm.dataset.track); if (t) playTrack(t); }; });
+  } catch (e) { console.error("[Braza] renderNow", e); }
 }
 function renderBack() {
-  const hist = state.history.slice(0, 9);
-  const items = hist.length ? hist : TRACKS.slice(0, 9).map(t => ({ title: t.title, cover_url: t.cover }));
-  $("backRow").innerHTML = items.map(h => `<button class="back-card" data-title="${h.title}">
-    <img src="${h.cover_url || h.cover || 'assets/v1.jpg'}" alt=""><span>${h.title}</span></button>`).join("");
-  document.querySelectorAll(".back-card").forEach(el => el.onclick = () => {
-    const t = TRACKS.find(x => x.title === el.dataset.title); if (t) playTrack(t);
-  });
+  try {
+    const row = el("backRow"); if (!row) return;
+    const hist = state.history.slice(0, 9);
+    const items = hist.length ? hist : TRACKS.slice(0, 9).map(t => ({ title: t.title, cover_url: t.cover }));
+    row.innerHTML = items.map(h => `<button class="back-card" data-title="${(h.title || "").replace(/"/g, "")}">
+      <img src="${h.cover_url || h.cover || 'assets/v1.jpg'}" alt=""><span>${h.title}</span></button>`).join("");
+    document.querySelectorAll(".back-card").forEach(elm => { elm.onclick = () => { const t = TRACKS.find(x => x.title === elm.dataset.title); if (t) playTrack(t); }; });
+  } catch (e) { console.error("[Braza] renderBack", e); }
 }
-function renderAll() { renderAlbums(); renderNow(); renderBack(); }
+function renderAll() {
+  try { renderAlbums(); } catch (e) { console.error("[Braza] renderAll albums", e); }
+  try { renderNow(); } catch (e) { console.error("[Braza] renderAll now", e); }
+  try { renderBack(); } catch (e) { console.error("[Braza] renderAll back", e); }
+}
 
 /* ---- Player / áudio real ---- */
-const audio = $("audio");
+const audio = el("audio");
 function applyPalette(palette) {
-  const view = $("lyricsView");
-  const [bg, ...blobs] = palette && palette.length >= 5 ? palette : PALETTES.flowerboy;
-  view.style.background = bg;
-  const els = view.querySelectorAll(".blob");
-  blobs.forEach((c, i) => { if (els[i]) els[i].style.background = c; });
+  try {
+    const view = el("lyricsView"); if (!view) return;
+    const [bg, ...blobs] = palette && palette.length >= 5 ? palette : PALETTES.flowerboy;
+    view.style.background = bg;
+    const els = view.querySelectorAll(".blob");
+    blobs.forEach((c, i) => { if (els[i]) els[i].style.background = c; });
+  } catch (e) { console.error("[Braza] applyPalette", e); }
 }
 function setTrackUI(t) {
-  current = t;
-  $("playerTitle").textContent = t.title;
-  $("playerArtist").textContent = t.artist;
-  $("lyricsTitle").textContent = t.title;
-  $("lyricsArtist").textContent = t.artist;
-  $("playerCover").src = t.cover || "assets/flowerboy.jpg";
-  $("lyricsCover").src = t.cover || "assets/flowerboy.jpg";
-  $("durTime").textContent = fmt(t.dur || 180);
-  $("lDur").textContent = fmt(t.dur || 180);
-  $("seek").max = t.dur || 180; $("lSeek").max = t.dur || 180;
-  applyPalette(t.palette || PALETTES.flowerboy);
-  renderLyrics();
+  try {
+    current = t;
+    setText("playerTitle", t.title);
+    setText("playerArtist", t.artist);
+    setText("lyricsTitle", t.title);
+    setText("lyricsArtist", t.artist);
+    setSrc("playerCover", t.cover || "assets/flowerboy.jpg");
+    setSrc("lyricsCover", t.cover || "assets/flowerboy.jpg");
+    setText("durTime", fmt(t.dur || 180));
+    setText("lDur", fmt(t.dur || 180));
+    setMax("seek", t.dur || 180); setMax("lSeek", t.dur || 180);
+    applyPalette(t.palette || PALETTES.flowerboy);
+    renderLyrics();
+  } catch (e) { console.error("[Braza] setTrackUI", e); }
 }
 function renderLyrics() {
-  $("lyricsLines").innerHTML = lyricsLines.map(l => `<p data-t="${l.time}">${l.text}</p>`).join("")
-    || `<p>Sem letra sincronizada para esta faixa.</p>`;
+  try {
+    const box = el("lyricsLines"); if (!box) return;
+    box.innerHTML = lyricsLines.map(l => `<p data-t="${l.time}">${l.text}</p>`).join("")
+      || `<p>Sem letra sincronizada para esta faixa.</p>`;
+  } catch (e) { console.error("[Braza] renderLyrics", e); }
 }
-async function playTrack(t) {
-  setTrackUI(t);
-  // Registra a ouvida (backend salva no PC; navegador salva local).
-  const tags = (ALBUMS.find(a => a.title === t.album) || { tags: [] }).tags;
-  if (isTauri) {
+function setPlayIcon(playing) {
+  setText("playBtn", playing ? "⏸" : "▶");
+  setText("lPlay", playing ? "⏸" : "▶");
+}
+async function playTrack(raw) {
+  const t0 = normTrack(raw);
+  if (!t0 || !t0.title) return;
+  const tags = (ALBUMS.find(a => a.title === t0.album) || { tags: [] }).tags;
+  if (isTauriNow()) {
+    // 1) Resolve o videoId real antes de qualquer coisa: sem ele
+    //    resolve_audio("") falha e o player ficava parado em 0:23.
+    const vid = await resolveVideoId(t0);
+    if (!vid) { alert(`Não achei "${t0.title}" no YouTube Music. Tenta buscar pelo nome exato.`); return; }
+    const t = { ...t0, videoId: vid };
+    setTrackUI(t);
+    // 2) Registra a ouvida (backend salva no PC).
     try {
-      const s = await invoke("record_play", { videoId: t.videoId || t.title, title: t.title, artist: t.artist, album: t.album || "", coverUrl: t.cover || null, tags });
+      const s = await invoke("record_play", { videoId: t.videoId, title: t.title, artist: t.artist, album: t.album || "", coverUrl: t.cover || null, tags });
       state = { ...state, ...s, favorites: new Set(s.favorites || []) };
     } catch (_) { recordLocal(t, tags); }
-    // Resolve o áudio direto (YouTube) — música inteira.
+    // 3) Resolve o áudio direto (YouTube) — música inteira.
     try {
       const res = await invoke("resolve_audio", { videoId: t.videoId });
-      if (res.needsDecipher || !res.audioUrl) { alert("Essa faixa voltou só com URL cifrada e precisa de decifrador. Não vou tocar outra música no lugar."); return; }
+      if (!res || res.needsDecipher || !res.audioUrl) { alert("Essa faixa voltou só com URL cifrada e precisa de decifrador. Não vou tocar outra música no lugar."); return; }
+      if (!audio) { alert("O player de áudio não carregou. Fecha e abre o app de novo."); return; }
       audio.src = res.audioUrl;
       await audio.play();
     } catch (e) { alert("Não consegui resolver o áudio dessa faixa: " + e); return; }
+    // 4) Letra sincronizada.
     try {
       const ly = await invoke("get_lyrics", { artist: t.artist, track: t.title, album: t.album || "" });
       if (ly.lines && ly.lines.length) lyricsLines = ly.lines;
       renderLyrics();
     } catch (_) {}
   } else {
-    recordLocal(t, tags);
+    recordLocal(t0, tags);
     // Modo navegador (prévia web): prévia de 30s do iTunes, só para teste.
     try {
-      const r = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(t.artist + " " + t.title)}&media=music&limit=1`);
+      const r = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(t0.artist + " " + t0.title)}&media=music&limit=1`);
       const j = await r.json();
-      if (j.results && j.results[0] && j.results[0].previewUrl) { audio.src = j.results[0].previewUrl; await audio.play(); }
-      else { alert("Gravação não encontrada no catálogo de prévia."); return; }
+      if (j.results && j.results[0] && j.results[0].previewUrl) {
+        setTrackUI(t0);
+        if (!audio) return;
+        audio.src = j.results[0].previewUrl; await audio.play();
+      } else { alert("Gravação não encontrada no catálogo de prévia."); return; }
     } catch (_) { alert("Não consegui tocar a prévia agora."); return; }
   }
-  $("playBtn").textContent = "⏸"; $("lPlay").textContent = "⏸";
+  setPlayIcon(true);
   renderAll(); saveLocal();
 }
 function recordLocal(t, tags) {
@@ -212,22 +328,29 @@ function playAlbum(albumId) {
   playTrack({ ...t, album: a.title, cover: a.cover, palette: a.palette, title: t.title, artist: a.artist });
 }
 function togglePlay() {
-  if (audio.paused) { audio.play(); $("playBtn").textContent = "⏸"; $("lPlay").textContent = "⏸"; }
-  else { audio.pause(); $("playBtn").textContent = "▶"; $("lPlay").textContent = "▶"; }
+  if (!audio) return;
+  if (!audio.src) { playTrack(current); return; }
+  if (audio.paused) { audio.play().catch(() => {}); setPlayIcon(true); }
+  else { audio.pause(); setPlayIcon(false); }
 }
-audio.addEventListener("timeupdate", () => {
-  const t = audio.currentTime || 0, d = audio.duration || current.dur || 180;
-  $("curTime").textContent = fmt(t); $("lCur").textContent = fmt(t);
-  $("seek").value = t; $("lSeek").value = t;
-  const idx = [...lyricsLines].reverse().findIndex(l => l.time <= t);
-  const active = idx === -1 ? -1 : lyricsLines.length - 1 - idx;
-  document.querySelectorAll("#lyricsLines p").forEach((p, i) => {
-    p.classList.toggle("active", i === active);
-    if (i === active) p.scrollIntoView({ block: "center", behavior: "smooth" });
+if (audio) {
+  audio.addEventListener("timeupdate", () => {
+    try {
+      const t = audio.currentTime || 0, d = audio.duration || current.dur || 180;
+      setText("curTime", fmt(t)); setText("lCur", fmt(t));
+      setVal("seek", t); setVal("lSeek", t);
+      const idx = [...lyricsLines].reverse().findIndex(l => l.time <= t);
+      const active = idx === -1 ? -1 : lyricsLines.length - 1 - idx;
+      document.querySelectorAll("#lyricsLines p").forEach((p, i) => {
+        p.classList.toggle("active", i === active);
+        if (i === active) p.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    } catch (e) { console.error("[Braza] timeupdate", e); }
   });
-});
-audio.addEventListener("ended", () => { nextTrack(); });
+  audio.addEventListener("ended", () => { try { nextTrack(); } catch (_) {} });
+}
 function nextTrack() {
+  if (shuffleOn) { playTrack(TRACKS[Math.floor(Math.random() * TRACKS.length)]); return; }
   const i = TRACKS.findIndex(t => t.title === current.title);
   playTrack(TRACKS[(i + 1) % TRACKS.length]);
 }
@@ -235,22 +358,46 @@ function prevTrack() {
   const i = TRACKS.findIndex(t => t.title === current.title);
   playTrack(TRACKS[(i - 1 + TRACKS.length) % TRACKS.length]);
 }
-$("playBtn").onclick = togglePlay; $("lPlay").onclick = togglePlay;
-$("nextBtn").onclick = nextTrack; $("lNext").onclick = nextTrack;
-$("prevBtn").onclick = prevTrack; $("lPrev").onclick = prevTrack;
-$("heroPlay").onclick = () => playTrack(TRACKS[9]);
-$("seek").oninput = e => { audio.currentTime = +e.target.value; };
-$("lSeek").oninput = e => { audio.currentTime = +e.target.value; };
-$("vol").oninput = e => { audio.volume = e.target.value / 100; };
-$("openLyricsBtn").onclick = () => $("lyricsView").classList.add("open");
-$("playerCover").onclick = () => $("lyricsView").classList.add("open");
-$("closeLyrics").onclick = () => $("lyricsView").classList.remove("open");
-$("favBtn").onclick = async () => {
-  if (isTauri) { try { await invoke("toggle_favorite", { videoId: current.videoId || current.title }); } catch (_) {} }
-  state.favorites.has(current.title) ? state.favorites.delete(current.title) : state.favorites.add(current.title);
-  $("favBtn").textContent = state.favorites.has(current.title) ? "♥" : "♡";
+function toggleShuffle() {
+  shuffleOn = !shuffleOn;
+  ["shuffleBtn", "lShuffle"].forEach(id => { const b = el(id); if (b) b.style.color = shuffleOn ? "var(--mint)" : ""; });
+}
+function toggleRepeat() {
+  if (!audio) return;
+  audio.loop = !audio.loop;
+  ["repeatBtn", "lRepeat"].forEach(id => { const b = el(id); if (b) b.style.color = audio.loop ? "var(--mint)" : ""; });
+}
+on("playBtn", "click", togglePlay); on("lPlay", "click", togglePlay);
+on("nextBtn", "click", nextTrack); on("lNext", "click", nextTrack);
+on("prevBtn", "click", prevTrack); on("lPrev", "click", prevTrack);
+on("shuffleBtn", "click", toggleShuffle); on("lShuffle", "click", toggleShuffle);
+on("repeatBtn", "click", toggleRepeat); on("lRepeat", "click", toggleRepeat);
+on("heroPlay", "click", () => playTrack(TRACKS[9]));
+on("seek", "input", e => { if (audio) audio.currentTime = +e.target.value; });
+on("lSeek", "input", e => { if (audio) audio.currentTime = +e.target.value; });
+on("vol", "input", e => { if (audio) audio.volume = e.target.value / 100; });
+on("openLyricsBtn", "click", () => { const v = el("lyricsView"); if (v) v.classList.add("open"); });
+on("playerCover", "click", () => { const v = el("lyricsView"); if (v) v.classList.add("open"); });
+on("closeLyrics", "click", () => { const v = el("lyricsView"); if (v) v.classList.remove("open"); });
+on("navHome", "click", () => {
+  const lv = el("lyricsView"); if (lv) lv.classList.remove("open");
+  closeSearch();
+  const main = el("homeView"); if (main) main.scrollTo({ top: 0, behavior: "smooth" });
+});
+on("favBtn", "click", async () => {
+  if (isTauriNow()) { try { await invoke("toggle_favorite", { videoId: current.videoId || current.title }); } catch (_) {} }
+  if (state.favorites.has(current.title)) state.favorites.delete(current.title);
+  else state.favorites.add(current.title);
+  setText("favBtn", state.favorites.has(current.title) ? "♥" : "♡");
   saveLocal();
-};
+});
+
+/* ---- Fechar o app (barra de título própria, sem a branca) ---- */
+async function closeApp() {
+  try { await invoke("close_app", {}); return; } catch (_) {}
+  try { window.close(); } catch (_) {}
+}
+on("closeAppBtn", "click", closeApp);
 
 /* ---- Busca com sugestões ao digitar (Spotify/YouTube) ---- */
 let searchSeq = 0, searchTimer = null;
@@ -263,15 +410,18 @@ function localMatches(q) {
   return out.slice(0, 6);
 }
 async function liveSearch(q) {
-  const box = $("sugBox");
+  const box = el("sugBox"); if (!box) return;
   if (q.trim().length < 2) { box.innerHTML = ""; return; }
   const local = localMatches(q);
   box.innerHTML = `<h3>No Braza</h3>` + (local.map(t => sugItem(t)).join("") || `<p class="search-empty">Nada por aqui ainda.</p>`) + `<h3>Mais resultados</h3><p class="search-empty">Buscando…</p>`;
   bindSug();
   const mySeq = ++searchSeq;
   let online = [];
-  if (isTauri) {
-    try { online = await invoke("search_music", { query: q }); } catch (_) { online = []; }
+  if (isTauriNow()) {
+    try {
+      const raw = await invoke("search_music", { query: q });
+      online = (raw || []).map(normTrack).filter(Boolean);
+    } catch (_) { online = []; }
   } else {
     try {
       const r = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&limit=8`);
@@ -282,9 +432,12 @@ async function liveSearch(q) {
   if (mySeq !== searchSeq) return; // resposta atrasada, ignora
   const seen = new Set(local.map(t => t.title + "|" + t.artist));
   online = online.filter(t => !seen.has(t.title + "|" + t.artist));
+  const input = el("searchInput");
   box.innerHTML = `<h3>No Braza</h3>` + (local.map(t => sugItem(t)).join("") || `<p class="search-empty">Nada por aqui ainda.</p>`)
-    + `<h3>Mais resultados</h3>` + (online.map(t => sugItem(t)).join("") || `<p class="search-empty">Nenhum resultado online. <button onclick="liveSearch(document.getElementById('searchInput').value)">Tentar de novo</button></p>`);
+    + `<h3>Mais resultados</h3>` + (online.map(t => sugItem(t)).join("") || `<p class="search-empty">Nenhum resultado online. <button data-retry="1">Tentar de novo</button></p>`);
   bindSug();
+  const retry = box.querySelector("[data-retry]");
+  if (retry) retry.onclick = () => liveSearch(input ? input.value : q);
   window._lastOnline = online;
 }
 function sugItem(t) {
@@ -294,52 +447,60 @@ function sugItem(t) {
     <span style="margin-left:auto;color:var(--muted);font-size:12px">${t.dur ? fmt(t.dur) : ""}</span></button>`;
 }
 function bindSug() {
-  document.querySelectorAll(".sug-item").forEach(el => el.onclick = () => {
-    const t = TRACKS.find(x => x.title === el.dataset.title)
-      || (window._lastOnline || []).find(x => x.title === el.dataset.title)
-      || { title: el.dataset.title, artist: el.dataset.artist, album: "", dur: 180, cover: "assets/v1.jpg", videoId: "" };
+  document.querySelectorAll(".sug-item").forEach(elm => { elm.onclick = () => {
+    const found = TRACKS.find(x => x.title === elm.dataset.title)
+      || (window._lastOnline || []).find(x => x.title === elm.dataset.title)
+      || { title: elm.dataset.title, artist: elm.dataset.artist, album: "", dur: 180, cover: "assets/v1.jpg", videoId: "" };
     closeSearch();
-    playTrack(t);
-  });
+    playTrack(normTrack(found));
+  }; });
 }
-function openSearch() { $("searchView").classList.add("open"); $("searchInput").focus(); }
-function closeSearch() { $("searchView").classList.remove("open"); }
-$("navSearch").onclick = openSearch;
-$("closeSearch").onclick = closeSearch;
-$("clearSearch").onclick = () => { $("searchInput").value = ""; $("clearSearch").classList.remove("show"); $("sugBox").innerHTML = ""; $("searchInput").focus(); };
-$("searchInput").addEventListener("input", e => {
-  $("clearSearch").classList.toggle("show", !!e.target.value);
+function openSearch() { const v = el("searchView"); if (v) v.classList.add("open"); const i = el("searchInput"); if (i) i.focus(); }
+function closeSearch() { const v = el("searchView"); if (v) v.classList.remove("open"); }
+on("navSearch", "click", openSearch);
+on("closeSearch", "click", closeSearch);
+on("clearSearch", "click", () => {
+  const i = el("searchInput"); if (i) { i.value = ""; i.focus(); }
+  const c = el("clearSearch"); if (c) c.classList.remove("show");
+  const box = el("sugBox"); if (box) box.innerHTML = "";
+});
+on("searchInput", "input", e => {
+  const c = el("clearSearch"); if (c) c.classList.toggle("show", !!e.target.value);
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => liveSearch(e.target.value), 280);
 });
-$("doSearch").onclick = () => liveSearch($("searchInput").value);
+on("doSearch", "click", () => { const i = el("searchInput"); liveSearch(i ? i.value : ""); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeSearch(); const lv = el("lyricsView"); if (lv) lv.classList.remove("open"); }
+});
 
 /* ---- Atualização via GitHub Releases ---- */
 let pendingUpdate = null;
 async function checkUpdate() {
-  if (!isTauri) return;
+  if (!isTauriNow()) return;
   try {
     const info = await invoke("check_update");
     if (info && info.available) {
       pendingUpdate = info;
-      $("updateText").textContent = `Braza ${info.latestVersion} disponível (você está na ${info.currentVersion}).`;
-      $("updateModal").classList.add("open");
+      setText("updateText", `Braza ${info.latestVersion} disponível (você está na ${info.currentVersion}).`);
+      const m = el("updateModal"); if (m) m.classList.add("open");
     }
   } catch (_) {}
 }
-$("updateLater").onclick = () => $("updateModal").classList.remove("open");
-$("updateNow").onclick = async () => {
+on("updateLater", "click", () => { const m = el("updateModal"); if (m) m.classList.remove("open"); });
+on("updateNow", "click", async () => {
   if (!pendingUpdate || !pendingUpdate.downloadUrl) return;
-  $("updateNow").textContent = "Baixando…";
+  setText("updateNow", "Baixando…");
   try { await invoke("apply_update", { downloadUrl: pendingUpdate.downloadUrl }); }
-  catch (e) { alert("Não consegui baixar a atualização: " + e); $("updateNow").textContent = "Atualizar agora"; }
-};
+  catch (e) { alert("Não consegui baixar a atualização: " + e); setText("updateNow", "Atualizar agora"); }
+});
 
-/* ---- Boot ---- */
+/* ---- Boot: render síncrono primeiro, depois o estado salvo ---- */
+try { setTrackUI(current); } catch (e) { console.error("[Braza] boot UI", e); }
+try { renderAll(); } catch (e) { console.error("[Braza] boot render", e); }
+try { applyPalette(PALETTES.flowerboy); } catch (e) { console.error("[Braza] boot palette", e); }
 (async () => {
-  await loadState();
-  setTrackUI(current);
-  renderAll();
-  applyPalette(PALETTES.flowerboy);
-  checkUpdate();
+  try { await loadState(); } catch (_) {}
+  try { setTrackUI(current); renderAll(); } catch (e) { console.error("[Braza] boot state", e); }
+  try { await checkUpdate(); } catch (_) {}
 })();

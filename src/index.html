@@ -8,6 +8,10 @@
 <!-- Fontes agora embutidas em src/assets/fonts (@font-face no styles.css). -->
 </head>
 <body>
+<div class="titlebar">
+  <div class="titlebar-drag" data-tauri-drag-region><span class="tb-logo">♪</span><span class="tb-title">Braza</span></div>
+  <button class="titlebar-close" id="closeAppBtn" title="Fechar">✕</button>
+</div>
 <div class="shell">
   <nav class="sidebar" aria-label="Navegação">
     <div class="side-logo" title="Braza">~</div>
@@ -29,7 +33,6 @@
       <div class="hero-row">
         <button class="btn-play" id="heroPlay">▶&nbsp; Play</button>
         <button class="btn-adjust" title="Ajustar">⚙</button>
-        <span class="badge-new">New! Click to configure</span>
       </div>
     </header>
 

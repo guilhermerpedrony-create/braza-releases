@@ -21,8 +21,18 @@ button{font-family:inherit;color:inherit;background:none;border:0;cursor:pointer
 img{display:block}
 ::-webkit-scrollbar{width:0;height:0}
 
+/* Barra de título própria (a janela não tem mais a barra branca do
+   Windows: decorations false). O X fica no canto superior direito
+   da própria página preta; a área da esquerda arrasta a janela. */
+.titlebar{position:fixed;top:0;left:0;right:0;height:36px;z-index:100;background:#0a0a0a;display:flex;align-items:stretch}
+.titlebar-drag{flex:1;display:flex;align-items:center;gap:8px;padding:0 12px;min-width:0;user-select:none}
+.tb-logo{color:var(--mint);font-size:14px}
+.tb-title{font-size:13px;font-weight:600;color:#cfcfc9}
+.titlebar-close{flex:0 0 46px;display:grid;place-items:center;font-size:14px;color:#cfcfc9}
+.titlebar-close:hover{background:#c42b1c;color:#fff}
+
 /* Layout geral: sidebar 52px + conteúdo + player fixo */
-.shell{display:flex;height:100vh}
+.shell{display:flex;height:100vh;padding-top:36px}
 .sidebar{width:52px;flex:0 0 52px;background:#080808;border-right:1px solid #141414;display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;z-index:30}
 .side-logo{width:34px;height:34px;border-radius:10px;background:var(--mint);color:#141414;display:grid;place-items:center;font-weight:800;font-size:18px;margin-bottom:8px}
 .side-btn{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;color:#cfcfc9;font-size:19px}
@@ -43,7 +53,6 @@ img{display:block}
 .hero-row{display:flex;align-items:center;gap:12px;margin-top:18px}
 .btn-play{background:var(--mint);color:#141414;font-weight:700;height:38px;padding:0 22px;border-radius:999px;font-size:14px}
 .btn-adjust{background:#262626;height:38px;width:44px;border-radius:10px;font-size:16px}
-.badge-new{margin-left:auto;background:#1d1d1d;border-radius:8px;padding:7px 10px;font-size:12px;color:#ddd}
 
 /* Seções */
 .section{padding:26px 36px 0}
@@ -107,7 +116,7 @@ img{display:block}
 @keyframes drift3{from{transform:translate(0,0) scale(.95)}to{transform:translate(4vw,-5vh) scale(1.08)}}
 @keyframes drift4{from{transform:translate(0,0) scale(1)}to{transform:translate(-6vw,-4vh) scale(1.1)}}
 .lyrics-inner{position:relative;z-index:2;display:grid;grid-template-columns:minmax(300px,545px) 1fr;gap:4vw;padding:6vh 6vw;max-width:1750px;margin:0 auto;height:100%}
-.lyrics .back{position:absolute;top:18px;left:18px;width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.14);font-size:18px;z-index:3}
+.lyrics .back{position:absolute;top:54px;left:18px;width:42px;height:42px;border-radius:50%;background:rgba(255,255,255,.14);font-size:18px;z-index:3}
 .lyrics-cover{width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
 .lyrics-title{font-family:Poppins,system-ui,sans-serif;font-weight:700;font-size:21px;margin-top:16px}
 .lyrics-artist{font-size:14px;color:rgba(255,255,255,.82);margin-top:4px}
@@ -125,7 +134,7 @@ img{display:block}
 /* Busca */
 .search{position:fixed;inset:0;z-index:55;background:rgba(7,7,7,.985);display:none}
 .search.open{display:block}
-.search-inner{max-width:880px;margin:0 auto;padding:28px 20px}
+.search-inner{max-width:880px;margin:0 auto;padding:64px 20px 28px}
 .search-top{display:flex;gap:12px;align-items:center}
 .search-close{width:42px;height:42px;border-radius:50%;background:#1d1d1d;font-size:18px;flex:0 0 42px}
 .search-field{flex:1;display:flex;align-items:center;gap:10px;background:#171717;border:1px solid #2b2b2b;border-radius:999px;padding:0 8px 0 16px;height:48px}
@@ -164,7 +173,6 @@ img{display:block}
   .section{padding:18px 18px 0}
   .hero{padding:18px}
   .hero h1{font-size:44px}
-  .badge-new{display:none}
   .progress,.player .right input,.player .right .hide-m{display:none}
   .lyrics-inner{grid-template-columns:1fr;overflow-y:auto}
   .lyrics-cover{max-width:340px;margin:0 auto}
