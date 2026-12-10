@@ -49,7 +49,7 @@ struct GhAsset {
 /// não há `.exe` anexado.
 pub async fn check_update(current_version: &str) -> Result<UpdateInfo> {
     let http = reqwest::Client::builder()
-        .user_agent("Braza-Updater/0.1.0 (Windows; Rust/Tauri)")
+        .user_agent("Braza-Updater/0.1.1 (Windows; Rust/Tauri)")
         .build()
         .context("criar cliente HTTP")?;
     let url = format!("https://api.github.com/repos/{RELEASES_REPO}/releases/latest");
@@ -77,10 +77,16 @@ pub async fn check_update(current_version: &str) -> Result<UpdateInfo> {
     let latest = rel.tag_name.trim_start_matches('v').to_string();
     let current = semver::Version::parse(current_version).unwrap_or(semver::Version::new(0, 0, 0));
     let latest_v = semver::Version::parse(&latest).unwrap_or(semver::Version::new(0, 0, 0));
+    // A release tem DOIS .exe: o portátil (braza.exe) e o instalador
+    // NSIS (Braza_*_x64-setup.exe). A atualização dentro do app tem
+    // que baixar o portátil — ele é o arquivo que está rodando e que
+    // o .bat troca e relança. Se baixasse o instalador, ao reiniciar
+    // abriria o instalador em vez do app atualizado.
     let exe = rel
         .assets
         .iter()
-        .find(|a| a.name.to_lowercase().ends_with(".exe"));
+        .find(|a| a.name.eq_ignore_ascii_case("braza.exe"))
+        .or_else(|| rel.assets.iter().find(|a| a.name.to_lowercase().ends_with(".exe")));
     Ok(UpdateInfo {
         available: latest_v > current && exe.is_some(),
         current_version: current_version.to_string(),
@@ -97,7 +103,7 @@ pub async fn check_update(current_version: &str) -> Result<UpdateInfo> {
 /// sobrescrito enquanto o processo está rodando.
 pub async fn download_update(download_url: &str) -> Result<std::path::PathBuf> {
     let http = reqwest::Client::builder()
-        .user_agent("Braza-Updater/0.1.0 (Windows; Rust/Tauri)")
+        .user_agent("Braza-Updater/0.1.1 (Windows; Rust/Tauri)")
         .build()
         .context("criar cliente HTTP")?;
     let resp = http

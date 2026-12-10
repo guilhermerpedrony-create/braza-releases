@@ -112,6 +112,14 @@ fn rank_albums(
         .collect()
 }
 
+/// Fecha o app (botão X da barra de título própria, sem a barra
+/// branca do Windows — decorations false). Usa app.exit, sem
+/// precisar de permissão extra de janela no frontend.
+#[tauri::command]
+fn close_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 /// Verifica atualização no GitHub Releases ao abrir.
 #[tauri::command]
 async fn check_update() -> Result<updater::UpdateInfo, String> {
@@ -168,6 +176,7 @@ fn main() {
             rank_albums,
             check_update,
             apply_update,
+            close_app,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o Braza");
